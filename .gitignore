@@ -1,0 +1,23 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Environment variables — never commit secrets
+.env
+.env.*
+
+# macOS metadata
+.DS_Store
+
+# IDE files
+.vscode/
+.idea/
+*.swp

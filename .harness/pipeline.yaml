@@ -1,0 +1,149 @@
+# ============================================================================
+# .harness/pipeline.yaml
+# ============================================================================
+#
+# WHAT THIS PIPELINE DOES
+# -----------------------
+# 1. Installs Python dependencies (with Cache Intelligence for speed)
+# 2. Runs all pytest tests with coverage reporting
+# 3. Builds the Docker image and pushes it to DockerHub with 3 tags
+#
+# HOW HARNESS CLOUD WORKS
+# -----------------------
+# infrastructure.type: Cloud means Harness manages the build VMs for you.
+# You do NOT need to install a Harness Delegate or set up your own runners.
+# Harness spins up a fresh Linux VM for each build and tears it down after.
+# This eliminates all infra maintenance — perfect for getting started.
+#
+# CONNECTORS YOU MUST CREATE IN THE HARNESS UI FIRST
+# ---------------------------------------------------
+# Before running this pipeline, go to:
+#   Account Settings → Connectors → + New Connector
+#
+#   1. GitHub connector
+#      - Name it EXACTLY: github_connector
+#      - Type: GitHub (Source Code Manager)
+#      - Connect via: Harness Platform (no Delegate needed with Harness Cloud)
+#      - Authenticate with a GitHub Personal Access Token (repo + read:user scopes)
+#
+#   2. DockerHub connector
+#      - Name it EXACTLY: dockerhub_connector
+#      - Type: Docker Registry
+#      - Registry URL: https://index.docker.io/v1/
+#      - Authenticate with your DockerHub username + Access Token (not password)
+#
+# TWO THINGS TO REPLACE BEFORE RUNNING
+# -------------------------------------
+#   1. REPLACE_WITH_YOUR_DOCKERHUB_USERNAME  →  your actual DockerHub username
+#   2. If you named your connectors differently, update connectorRef fields
+#
+# ============================================================================
+
+pipeline:
+  name: Python Demo CI Pipeline
+  identifier: python_demo_ci
+  projectIdentifier: default        # change to your Harness project identifier
+  orgIdentifier: default            # change to your Harness org identifier
+
+  # Codebase tells Harness where the source lives.
+  # This connector links your GitHub repo so Harness can clone it on each build.
+  properties:
+    ci:
+      codebase:
+        connectorRef: github_connector
+        repoName: harness-python-demo   # update if your GitHub repo name differs
+        build: <+input>                 # Harness will ask which branch/PR to build
+
+  stages:
+    - stage:
+        name: Build and Test
+        identifier: build_and_test
+        type: CI
+
+        spec:
+          # ── Build infrastructure ──────────────────────────────────────────
+          # Cloud + Linux = Harness-managed VM. No Delegate, no self-hosted runner.
+          # Harness provisions the VM, runs the steps, then destroys the VM.
+          infrastructure:
+            type: Cloud
+            spec:
+              os: Linux
+
+          # ── Cache Intelligence ────────────────────────────────────────────
+          # Harness automatically detects pip's cache directory and saves it
+          # between builds. From build 2 onwards, 'pip install' will be near-
+          # instant if requirements.txt hasn't changed.
+          caching:
+            enabled: true
+
+          steps:
+            # ── Step 1: Install dependencies ────────────────────────────────
+            # Cache Intelligence will restore the pip cache before this step
+            # runs, so if requirements.txt is unchanged this completes in <5s
+            # instead of ~60s.
+            - step:
+                name: Install dependencies
+                identifier: install_dependencies
+                type: Run
+                spec:
+                  connectorRef: dockerhub_connector   # needed to pull python image
+                  image: python:3.12-slim
+                  shell: Sh
+                  command: |
+                    pip install --no-cache-dir -r requirements.txt
+                    echo "Dependencies installed successfully"
+
+            # ── Step 2: Run pytest with coverage ────────────────────────────
+            # Runs all tests in the tests/ directory.
+            # --cov=app generates a line-by-line coverage report for app.py.
+            # --cov-report=term-missing prints lines NOT covered in the build log.
+            # If ANY test fails, Harness marks the build FAILED immediately.
+            - step:
+                name: Run pytest with coverage
+                identifier: run_pytest
+                type: Run
+                spec:
+                  connectorRef: dockerhub_connector
+                  image: python:3.12-slim
+                  shell: Sh
+                  envVariables:
+                    # Prevents Python from writing .pyc bytecode files,
+                    # which keeps the workspace clean between CI runs.
+                    PYTHONDONTWRITEBYTECODE: "1"
+                  command: |
+                    pip install --no-cache-dir -r requirements.txt
+                    pytest tests/ -v --cov=app --cov-report=term-missing
+
+            # ── Step 3: Build and push Docker image ──────────────────────────
+            # Builds the Dockerfile and pushes to DockerHub with 3 tags:
+            #
+            #   latest
+            #     → always points to the most recent successful build
+            #
+            #   <+pipeline.sequenceId>
+            #     → Harness pipeline run number (e.g. "42").
+            #        Lets you roll back to "build 42" easily.
+            #
+            #   <+codebase.shortCommitSha>
+            #     → First 7 characters of the git commit SHA (e.g. "a1b2c3d").
+            #        Ties the Docker image directly to a specific source commit.
+            #        Use this in production to know exactly what code is running.
+            #
+            # caching: true enables Docker Layer Caching (DLC).
+            # Harness stores each image layer remotely. Layers that haven't
+            # changed (e.g. the pip install layer) are reused, cutting image
+            # build time significantly.
+            - step:
+                name: Build and push Docker image
+                identifier: build_push_docker
+                type: BuildAndPushDockerRegistry
+                spec:
+                  connectorRef: dockerhub_connector
+                  repo: REPLACE_WITH_YOUR_DOCKERHUB_USERNAME/python-demo
+                  tags:
+                    - latest
+                    - <+pipeline.sequenceId>
+                    - <+codebase.shortCommitSha>
+                  dockerfile: Dockerfile
+                  context: .
+                  caching: true    # Docker Layer Caching — reuses unchanged layers
